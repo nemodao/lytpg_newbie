@@ -1,0 +1,6 @@
+# Chỉ đưa trang đã dựng + PDF nghiệp vụ lên repo public; mã nguồn dựng trang giữ ở máy
+*
+!index.html
+!.gitignore
+!files/
+!files/newbie-business-requirement-v1.0.pdf
