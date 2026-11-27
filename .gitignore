@@ -4,3 +4,6 @@
 !.gitignore
 !files/
 !files/newbie-business-requirement-v1.0.pdf
+!md/
+!md/*.md
+!md/newbie-brief-md.zip
