@@ -18,7 +18,7 @@ Give the AI this file + `01-data.md` + the ONE story file you are working on.
 |---|---|---|---|
 | Story 1 | Create Table | `point_task_newbie` | `story-01-create-table.md` |
 | Story 2 | Create Table | `point_task_newbie_log` | `story-02-create-table.md` |
-| Story 3 | Add Index (suggested) | `bo_customer_event + crm_customer_base` | `story-03-add-index-suggested.md` |
+| Story 3 | Add Index (suggested) | `bo_customer_event` | `story-03-add-index-suggested.md` |
 | Story 4 | Removed (2026-11-27) | `PointLedgerTypeEnum` | — (do not build) |
 | Story 5 | Update Existing Queries | `coin_first_earned + daily nudge T0 + recent activity` | `story-05-update-existing-queries.md` |
 | Story 6 | Admin API | `Newbie task config` | `story-06-admin-api.md` |
@@ -33,8 +33,8 @@ and balance. Story 9 (app APIs) reads config + log + events. Stories 4 and 8 wer
 ## 3. How to read this brief
 - **SQL is the specification. Copy it as written.** It was executed on MySQL 8 against the real schema and checked row by row.
   Do not rewrite it, merge conditions or "optimise" it: several rewrites that look harmless change the result
-  (examples: using `UNIX_TIMESTAMP()` / `FROM_UNIXTIME()`; merging the email and phone checks with `OR`; dropping the
-  "latest live CRM row" condition; filtering deleted clients out of the duplicate checks).
+  (examples: using `UNIX_TIMESTAMP()` / `FROM_UNIXTIME()`; checking the email before the phone; dropping the
+  "latest live CRM row" condition; adding `id_type` to the ID-number key).
 - Every step has **Goal** (what it does) and often **Why** (the reason; keep the behaviour). Read the words, not only the SQL:
   transactions, locks, retries, schedules and alerts are written in the step text.
 - Steps are numbered. A step with sub-steps `N.1 / N.2` is a branch: each sub-step starts with **IF**. "Next → step X" gives the flow.
@@ -50,9 +50,11 @@ and balance. Story 9 (app APIs) reads config + log + events. Stories 4 and 8 wer
 ## 4. Key business rules (already decided)
 - Each event (signup / kyc / ftd) gives coin at most once per client, across all Newbie tasks and campaigns.
 - Duplicate checks (no coin, logged with a reason):
-  - Signup: an earlier client has the same email, or the same mobile phone (prefix + number) → `DUPLICATE_CONTACT`.
-  - KYC / FTD: an earlier client has the same ID number (NIK / passport format) → `DUPLICATE_ID`.
-  - "Earlier" = registered earlier; deleted clients are included.
+  - Source: `newcomer_identity_block` (written by the account-closure project when a closure is approved; `enabled` = 1 only).
+    Accounts closed before go-live are not in it → not checked (accepted).
+  - Signup: mobile phone (prefix + number, digits only) found → `DUPLICATE_MOBILE_PHONE`; else email found → `DUPLICATE_EMAIL`.
+  - KYC / FTD: ID number found (`id_number` only, `id_type` ignored, empty `id_type` still checked) → `DUPLICATE_ID`.
+  - Same rules for every partner (HSB and MiTrade). There is no "re-registration after account closure" exception.
 - Coin already credited is NEVER taken back (no clawback, no ledger type 7, no log status 2).
 - A deleted client (`crm_customer_base.deleted = 1`) gets no coin; nothing is taken back when an account is deleted.
 - Blacklist (`client_promotion_blacklist`) and a per-event switch off → no coin, logged with a reason.

@@ -866,7 +866,7 @@ SELECT
    l.point_earned,               -- coin credited (0 when not credited)
    l.point_expiration_time,
    l.issue_time,
-   l.duplicate_client_id,        -- earlier client with the same email / mobile phone (signup) or ID number (kyc / ftd)
+   l.duplicate_client_id,        -- closed account that owned the phone / email (signup) or ID number (kyc / ftd); can be NULL
    l.create_date
 FROM point_task_newbie_log AS l
 WHERE
@@ -899,9 +899,10 @@ LIMIT {{offset}}, request.pageSize
 
 - 1- `status = 0`, `EVENT_DISABLED`: the switch of this event was off in the task when the engine processed it → no coin
 - 2- `status = 0`, `CLIENT_BLACKLISTED`: the client was blacklisted for the program (or program + bundle) when the engine processed it → no coin
-- 3- `status = 0`, `DUPLICATE_CONTACT`: signup only: the client's email or mobile phone was already used by an earlier client (`duplicate_client_id`) → no coin
-- 4- `status = 0`, `DUPLICATE_ID`: kyc / ftd only: the client's ID number was already used by an earlier client (`duplicate_client_id`) → no coin
-- 5- `status = 1`, `NULL`: coin credited
+- 3- `status = 0`, `DUPLICATE_MOBILE_PHONE`: signup only: the client's mobile phone belongs to a closed account (`newcomer_identity_block`, `duplicate_client_id`) → no coin
+- 4- `status = 0`, `DUPLICATE_EMAIL`: signup only: the client's email belongs to a closed account (phone checked first) → no coin
+- 5- `status = 0`, `DUPLICATE_ID`: kyc / ftd only: the client's ID number belongs to a closed account → no coin
+- 6- `status = 1`, `NULL`: coin credited
 
 *(this path ends here)*
 

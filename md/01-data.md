@@ -3,7 +3,7 @@
 Source: https://nemodao.github.io/lytpg_newbie/ (tab 2). Generated 2026-11-27.
 Datetime columns are UTC. Column comments in the DDL are in Chinese (same as the existing tables).
 
-2 new tables. 2 existing tables are read only: the BO event table `bo_customer_event` (event source, section 2.3) and the CRM client table `crm_customer_base` (client group, deleted, ID number, email, mobile phone). The end of this tab suggests extra indexes.
+2 new tables. 3 existing tables are read only: the BO event table `bo_customer_event` (event source, section 2.3), the identity block table `newcomer_identity_block` (duplicate-check source, section 2.4) and the CRM client table `crm_customer_base` (client group, deleted, ID number, email, mobile phone). The end of the tab suggests indexes.
 
 | # | Table | Used for | One row is |
 |---|---|---|---|
@@ -98,7 +98,7 @@ CREATE TABLE `point_task_newbie` (
 | `point_expiration_time` | datetime | Time the coin lot expires (UTC); NULL if not credited |
 | `issue_time` | datetime | Start time of the run that credited the coin (UTC); NULL if not credited |
 | `lot_id` | bigint | Coin lot in `point_lot` created for this row (at most 1 lot).<br>NULL if not credited. |
-| `duplicate_client_id` | bigint unsigned | `client_id` of the earlier client that matched: same email / phone (signup event) or same `id_number` (kyc / ftd event).<br>Filled whenever the engine finds a duplicate, even when `reason_code` is another code (`EVENT_DISABLED`, `CLIENT_BLACKLISTED`).<br>NULL when not a duplicate. |
+| `duplicate_client_id` | bigint unsigned | The closed account that used this mobile phone / email (signup event) or ID number (kyc / ftd event) = `newcomer_identity_block.client_id` of the matching block row.<br>Set whenever the engine finds a duplicate, even when `reason_code` is another code (`EVENT_DISABLED`, `CLIENT_BLACKLISTED`).<br>NULL when there is no duplicate, or when the block row has no `client_id` (that column is for tracing only and allows NULL). |
 | `create_date` | datetime | Time the engine processed the event and created the row |
 | `update_date` | datetime | When the row was last changed (e.g. when `lot_id` is set) |
 
@@ -109,8 +109,9 @@ CREATE TABLE `point_task_newbie` (
 | (empty) | 1 | Normal coin credit |
 | `CLIENT_BLACKLISTED` | 0 | At processing time, the client has a `client_promotion_blacklist` row with `enabled` = 1 blocking the task's program or bundle.<br>Unblocked later: no retroactive credit (like Trading). |
 | `EVENT_DISABLED` | 0 | At processing time, the event's own switch (`signup_enabled` / `kyc_enabled` / `ftd_enabled`) = 0.<br>Turned back to 1: no retroactive credit. |
-| `DUPLICATE_CONTACT` | 0 | Signup event only. Another `client_id` that registered earlier (smaller `create_date`) has the same `email`, or the same `mobile_phone_prefix` + `mobile_phone`. Deleted clients included. |
-| `DUPLICATE_ID` | 0 | KYC / FTD event only. `id_number` (spaces trimmed) has a valid NIK or passport format and matches another `client_id` with a smaller `create_date`. Deleted clients included. |
+| `DUPLICATE_MOBILE_PHONE` | 0 | Signup event only. `mobile_phone_prefix` + `mobile_phone` (digits only) is in `newcomer_identity_block` (`unique_type` = 0, `enabled` = 1). Checked before the email. |
+| `DUPLICATE_EMAIL` | 0 | Signup event only, mobile phone not a duplicate. `email` (trimmed, lower case) is in `newcomer_identity_block` (`unique_type` = 1, `enabled` = 1). |
+| `DUPLICATE_ID` | 0 | Kyc / ftd event only. `id_number` (trimmed, upper case) is in `newcomer_identity_block` (`unique_type` = 2, `enabled` = 1). `id_type` is not compared. |
 
 #### Example
 
@@ -128,7 +129,7 @@ CREATE TABLE `point_task_newbie` (
 **Sequence of events:**
 
 1. Client 7200011 signs up, gets KYC approved, then makes the first deposit → 3 rows with `status` = 1.
-2. Client 7200011 deletes the account, then registers again as client 7200012 with the same email → Signup: `DUPLICATE_CONTACT`, not credited.
+2. Client 7200011 closes the account (after go-live on PRD). The account-closure project writes 7200011's mobile phone, email and ID number into `newcomer_identity_block`. Later they re-register as client 7200012 with a new mobile phone and the same email → Signup: `DUPLICATE_EMAIL`, not credited.
 3. Client 7200013 registers with a new email and phone → 3000 Signup coin credited.
 4. Client 7200013 gets KYC approved with the same `id_number` as 7200011 → KYC: `DUPLICATE_ID`, not credited. The Signup coin already credited to 7200013 is kept (no clawback).
 
@@ -139,7 +140,7 @@ CREATE TABLE `point_task_newbie` (
 | 7200011 | signup | 1 |  | 3000 | 3000 |  |
 | 7200011 | kyc | 1 |  | 3000 | 3000 |  |
 | 7200011 | ftd | 1 |  | 4000 | 4000 |  |
-| 7200012 | signup | 0 | DUPLICATE_CONTACT | 3000 | 0 | 7200011 |
+| 7200012 | signup | 0 | DUPLICATE_EMAIL | 3000 | 0 | 7200011 |
 | 7200013 | signup | 1 |  | 3000 | 3000 |  |
 | 7200013 | kyc | 0 | DUPLICATE_ID | 3000 | 0 | 7200011 |
 
@@ -201,22 +202,52 @@ CREATE TABLE `bo_customer_event` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 ROW_FORMAT=DYNAMIC COMMENT='BO用户事件表';
 ```
 
-### 2.4 Suggested indexes (suggestion only)
+### 2.4 `newcomer_identity_block`: blocked identities (read only)
 
-The engine finds events by `event_type` + `event_time` (event table) and checks duplicate `id_number`. These columns currently have no index. (The email / phone duplicate check uses the existing indexes on `email`, `mobile_phone`; nothing to add.) The event table is small, so its index is optional. Index `id_number` is a functional index on `TRIM(id_number)`, because the engine compares after `TRIM` (a normal index cannot be used). Requires MySQL 8.0.13 or later. Without these indexes the logic is still correct, just slower on PRD. Backend decides whether to add them.
+- Table of the account-closure project (that project creates and writes it; Newbie only reads). One row = 1 mobile phone, 1 email or 1 ID number of an account whose closure was approved.
+- Written from the day the feature goes live on PRD; accounts closed before that are not loaded (Eva confirmed 2026-12-03, Nemo accepted).
+- UNIQUE (`unique_type`, `unique_key`) → each lookup finds at most 1 row. Only rows with `enabled` = 1 block; ops turn a row off (`enabled` = 0) to unblock.
+
+| Column | Type, default | Meaning |
+|---|---|---|
+| `id` | bigint, PK | Block row ID |
+| `unique_type` | tinyint | 0 = mobile phone, 1 = email, 2 = ID number |
+| `unique_key` | varchar(64) | Normalised value.<br>Mobile phone: prefix + number, digits only (e.g. `6281234567890`).<br>Email: leading / trailing spaces removed, lower case.<br>ID number: `id_number` with leading / trailing spaces removed, upper case, without the ID type. |
+| `client_id` | bigint, NULL | The closed account that owned this value. For tracing only; the engine writes it into `point_task_newbie_log.duplicate_client_id`. |
+| `enabled` | tinyint, 1 | 1 = blocking, 0 = turned off (not blocking) |
+| `create_date` | datetime | When the block row was written |
+
+DDL newcomer_identity_block (existing, UAT 2026-12-03)
+
+```sql
+CREATE TABLE `newcomer_identity_block` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `unique_type` tinyint NOT NULL COMMENT '0-phone 1-email 2-id',
+  `unique_key` varchar(64) NOT NULL,
+  `client_id` bigint DEFAULT NULL COMMENT '原客户ID，仅追溯用',
+  `enabled` tinyint NOT NULL DEFAULT '1' COMMENT '是否启用：0-禁用 1-启用',
+  `create_date` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_type_key` (`unique_type`,`unique_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+```
+
+### 2.5 Index suggestions (suggestion only)
+
+The engine finds events by `event_type` + `event_time` (event table); these 2 columns have no index yet. The event table is small, so this index is optional. The duplicate checks look `newcomer_identity_block` up through its existing UNIQUE key; no extra index is needed. Without the index the logic is still correct, only slower on PRD. The backend decides whether to add it.
 
 ```sql
 -- Suggestion only (backend to evaluate):
 ALTER TABLE `bo_customer_event` ADD INDEX `idx_event_type_time` (`event_type`, `event_time`);
-ALTER TABLE `crm_customer_base` ADD INDEX `idx_clientbase_id_number` ((TRIM(`id_number`)));
 ```
 
-### 2.5 Existing tables used by the stories (already exist, no schema change)
+### 2.6 Existing tables used by the stories (already exist, no schema change)
 
 | Table | Columns read / written | By |
 |---|---|---|
 | `crm_customer_base` (read) | `id`, `client_id`, `group_code`, `deleted`, `create_date`, `id_number`, `email`, `mobile_phone`, `mobile_phone_prefix` | Story 7 (client group, deleted, duplicate checks), Story 9 |
 | `bo_customer_event` (read) | `client_id`, `event_type`, `event_time` | Story 7, Story 9 (section 2.3) |
+| `newcomer_identity_block` (read) | `id`, `unique_type`, `unique_key`, `client_id`, `enabled` | Story 7 duplicate checks (section 2.4) |
 | `point_program`, `point_task_bundle`, `promo_client_group` (read) | switches, client group of the program | Story 6, 7, 9 |
 | `client_promotion_blacklist` (read) | `client_id`, `enabled`, `promo_table`, `promo_config_id`, `point_task_bundle_id` | Story 7, 9 |
 | `point_lot`, `point_ledger` (insert) | every column is listed in the "Insert new row" boxes of Story 7 | Story 7 |

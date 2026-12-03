@@ -12,7 +12,7 @@ Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-1
 - Reads the events from `bo_customer_event` (1 REGISTER, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT), only for clients whose latest live row in `crm_customer_base` is in the client group of a program that has an enabled Newbie task
 - Each event gets coin at most once per client, across all Newbie tasks. Coin amount and validity come from the task config
 - Writes 1 row in `point_task_newbie_log` per event (credited or not, with the reason). For a credited event: also a lot, a ledger row and the client's balance
-- Anti-abuse: Signup gets no coin when an earlier client used the same email or mobile phone; KYC / FTD get no coin when an earlier client used the same ID number. Coin already credited is never taken back
+- Anti-abuse: Signup gets no coin when its mobile phone or email is in `newcomer_identity_block` (identities of closed accounts); KYC / FTD get no coin when its ID number is there. Coin already credited is never taken back
 
 Next → step 1
 
@@ -239,7 +239,7 @@ WITH query2_event AS (
 
 
 -- ============================================================================
--- query2_check: keep only events not processed yet, and add the 2 check columns
+-- query2_check: keep only events not processed yet, and add the check columns (blacklist + 3 duplicate lookups)
 -- ============================================================================
 query2_check AS (
    SELECT
@@ -257,69 +257,47 @@ query2_check AS (
                  AND (bl.point_task_bundle_id IS NULL OR bl.point_task_bundle_id = query2_event.task_bundle_id)
            ) THEN 1 ELSE 0 END                      AS is_blacklisted,
 
-       -- 3 duplicate checks. "Earlier client" in all 3 = another client_id that registered EARLIER:
-       --   smaller create_date; same create_date → smaller client_id.
-       --   Deleted clients are included (do NOT filter d.deleted): the earlier client is usually a deleted account.
-       --   Only the NEW client's value is trimmed; the earlier client's column is compared raw, so its index can be used.
+       -- 3 duplicate checks: look the client's email / mobile phone / ID number up in newcomer_identity_block
+       --   newcomer_identity_block is written by the account-closure project (not by this service, read only here):
+       --   when a closure is approved, the closed account's phone, email and ID number are stored there.
+       --   Accounts closed before this feature went live are NOT in the table → not checked (accepted, Nemo 2026-12-03).
+       --   Only rows with enabled = 1 block. UNIQUE (unique_type, unique_key) → at most 1 row per lookup.
+       --   Each check returns the id of the matching block row, NULL = not a duplicate.
+       --   An empty key (no phone / no email / no ID number) is never a duplicate.
 
-       -- dup_email_client_id (signup only): earliest client with the same email
-       --   compared only when the new client's email contains '@' (empty / NULL / '-' … → never a duplicate)
-       --   collation utf8mb4_0900_ai_ci ignores upper / lower case
-       --   accepted: an earlier email stored with leading / trailing spaces does not match (NO PAD collation)
+       -- dup_phone_block_id (signup only): unique_type = 0, unique_key = prefix + number, digits only
+       --   example: prefix '+62', number '812-3456-7890' → '6281234567890'
+       (   SELECT b.id
+           FROM newcomer_identity_block AS b
+           WHERE query2_event.event_type = 'signup'
+             AND REGEXP_REPLACE(CONCAT(IFNULL(query2_event.mobile_phone_prefix, ''), IFNULL(query2_event.mobile_phone, '')), '[^0-9]', '') <> ''
+             AND b.unique_type = 0
+             AND b.unique_key = REGEXP_REPLACE(CONCAT(IFNULL(query2_event.mobile_phone_prefix, ''), IFNULL(query2_event.mobile_phone, '')), '[^0-9]', '')
+             AND b.enabled = 1
+       )                                            AS dup_phone_block_id,
+
+       -- dup_email_block_id (signup only): unique_type = 1, unique_key = email trimmed, lower case
        --   second_email is NOT used
-       (   SELECT d.client_id
-           FROM crm_customer_base AS d
+       (   SELECT b.id
+           FROM newcomer_identity_block AS b
            WHERE query2_event.event_type = 'signup'
-             AND TRIM(query2_event.email) LIKE '%_@_%'
-             AND d.email = TRIM(query2_event.email)
-             AND d.client_id <> query2_event.client_id
-             AND (   d.create_date < query2_event.create_date
-                  OR (d.create_date = query2_event.create_date AND d.client_id < query2_event.client_id))
-           ORDER BY d.create_date ASC, d.client_id ASC
-           LIMIT 1
-       )                                            AS dup_email_client_id,
+             AND TRIM(IFNULL(query2_event.email, '')) <> ''
+             AND b.unique_type = 1
+             AND b.unique_key = LOWER(TRIM(query2_event.email))
+             AND b.enabled = 1
+       )                                            AS dup_email_block_id,
 
-       -- dup_phone_client_id (signup only): earliest client with the same mobile phone = same prefix AND same number
-       --   compared only when the new client's number is at least 6 digits (digits only) and the prefix is not empty / NULL
-       --   example: prefix '62' + number '81234567890'; the same number with prefix '86' is NOT a duplicate
-       --   accepted: an earlier value stored with spaces does not match
-       --   second_mobile_phone is NOT used
-       (   SELECT d.client_id
-           FROM crm_customer_base AS d
-           WHERE query2_event.event_type = 'signup'
-             AND TRIM(query2_event.mobile_phone) REGEXP '^[0-9]{6,}$'
-             AND TRIM(query2_event.mobile_phone_prefix) <> ''
-             AND d.mobile_phone = TRIM(query2_event.mobile_phone)
-             AND d.mobile_phone_prefix = TRIM(query2_event.mobile_phone_prefix)
-             AND d.client_id <> query2_event.client_id
-             AND (   d.create_date < query2_event.create_date
-                  OR (d.create_date = query2_event.create_date AND d.client_id < query2_event.client_id))
-           ORDER BY d.create_date ASC, d.client_id ASC
-           LIMIT 1
-       )                                            AS dup_phone_client_id,
-
-       -- dup_id_client_id (kyc / ftd only): earliest client with the same id_number
-       --   same id_number  = equal after TRIM (removes leading / trailing spaces;
-       --                     table collation utf8mb4_0900_ai_ci already ignores upper / lower case)
-       --   id_type is NOT compared (often empty or coded differently in real data)
-       --   only a valid ID format is compared:
-       --     NIK      = exactly 16 digits
-       --     passport = 6–12 letters / digits, with at least 1 letter and at least 1 digit
-       --   any other value (NULL, empty, '0', '-', '123456', 15 digits…) is never a duplicate
-       (   SELECT d.client_id
-           FROM crm_customer_base AS d
+       -- dup_id_block_id (kyc / ftd only): unique_type = 2, unique_key = id_number trimmed, upper case
+       --   id_type is NOT part of the key and an empty id_type does NOT skip the check
+       --   (id_type is often empty in real data: 66 / 521 KYC clients on UAT, 2026-12-03)
+       (   SELECT b.id
+           FROM newcomer_identity_block AS b
            WHERE query2_event.event_type IN ('kyc', 'ftd')
-             AND (   UPPER(TRIM(query2_event.id_number)) REGEXP '^[0-9]{16}$'              -- NIK
-                  OR (    UPPER(TRIM(query2_event.id_number)) REGEXP '^[A-Z0-9]{6,12}$'    -- passport
-                      AND UPPER(TRIM(query2_event.id_number)) REGEXP '[A-Z]'
-                      AND UPPER(TRIM(query2_event.id_number)) REGEXP '[0-9]'))
-             AND TRIM(d.id_number) = TRIM(query2_event.id_number)
-             AND d.client_id <> query2_event.client_id
-             AND (   d.create_date < query2_event.create_date
-                  OR (d.create_date = query2_event.create_date AND d.client_id < query2_event.client_id))
-           ORDER BY d.create_date ASC, d.client_id ASC
-           LIMIT 1
-       )                                            AS dup_id_client_id
+             AND TRIM(IFNULL(query2_event.id_number, '')) <> ''
+             AND b.unique_type = 2
+             AND b.unique_key = UPPER(TRIM(query2_event.id_number))
+             AND b.enabled = 1
+       )                                            AS dup_id_block_id
 
    FROM query2_event
    WHERE
@@ -342,26 +320,27 @@ query2_check AS (
 
 
 -- ============================================================================
--- query2_dup: one duplicate_client_id per event
+-- query2_dup: one duplicate reason + duplicate_client_id per event
 -- ============================================================================
 query2_dup AS (
    SELECT
        query2_check.*,
-       -- signup: the EARLIEST of the 2 clients found by email and by phone (not "email first")
-       -- kyc / ftd: the client found by id_number
-       -- NULL = not a duplicate
+       -- dup_reason: signup checks the phone first, then the email; kyc / ftd check the ID number
+       --   NULL = not a duplicate
        CASE
-           WHEN query2_check.event_type <> 'signup'       THEN query2_check.dup_id_client_id
-           WHEN query2_check.dup_phone_client_id IS NULL  THEN query2_check.dup_email_client_id   -- only email found (or none)
-           WHEN query2_check.dup_email_client_id IS NULL  THEN query2_check.dup_phone_client_id   -- only phone found
-           ELSE (                                                                                -- both found: the earlier one
-               SELECT CASE WHEN (de.create_date, de.client_id) <= (dp.create_date, dp.client_id)
-                           THEN de.client_id ELSE dp.client_id END                               -- smaller create_date; same → smaller client_id
-               FROM crm_customer_base AS de, crm_customer_base AS dp                             -- 2 lookups by client_id (index)
-               WHERE de.client_id = query2_check.dup_email_client_id
-                 AND dp.client_id = query2_check.dup_phone_client_id
-               LIMIT 1)
-       END                                          AS duplicate_client_id
+           WHEN query2_check.event_type = 'signup' AND query2_check.dup_phone_block_id IS NOT NULL THEN 'DUPLICATE_MOBILE_PHONE'
+           WHEN query2_check.event_type = 'signup' AND query2_check.dup_email_block_id IS NOT NULL THEN 'DUPLICATE_EMAIL'
+           WHEN query2_check.event_type <> 'signup' AND query2_check.dup_id_block_id IS NOT NULL   THEN 'DUPLICATE_ID'
+           ELSE NULL
+       END                                          AS dup_reason,
+       -- duplicate_client_id: the closed account that owned the phone / email / ID number
+       --   = newcomer_identity_block.client_id of the matching row (trace only; can be NULL even when dup_reason is set)
+       (   SELECT b.client_id
+           FROM newcomer_identity_block AS b
+           WHERE b.id = CASE WHEN query2_check.event_type = 'signup'
+                             THEN COALESCE(query2_check.dup_phone_block_id, query2_check.dup_email_block_id)
+                             ELSE query2_check.dup_id_block_id END
+       )                                            AS duplicate_client_id
    FROM query2_check
 )
 
@@ -376,21 +355,19 @@ SELECT
    CASE
        WHEN query2_dup.event_enabled = 0                   THEN 0   -- per-event switch off → not credited
        WHEN query2_dup.is_blacklisted = 1                  THEN 0   -- blacklisted → not credited
-       WHEN query2_dup.duplicate_client_id IS NOT NULL     THEN 0   -- duplicate (email / phone for signup, id_number for kyc / ftd) → not credited
+       WHEN query2_dup.dup_reason IS NOT NULL              THEN 0   -- duplicate (phone / email for signup, ID number for kyc / ftd) → not credited
        ELSE 1                                                       -- passed all checks → credited
    END AS status,
    CASE
        WHEN query2_dup.event_enabled = 0                   THEN 'EVENT_DISABLED'
        WHEN query2_dup.is_blacklisted = 1                  THEN 'CLIENT_BLACKLISTED'
-       WHEN query2_dup.duplicate_client_id IS NOT NULL
-        AND query2_dup.event_type = 'signup'               THEN 'DUPLICATE_CONTACT'   -- same email / mobile phone
-       WHEN query2_dup.duplicate_client_id IS NOT NULL     THEN 'DUPLICATE_ID'        -- same id_number (kyc / ftd)
+       WHEN query2_dup.dup_reason IS NOT NULL              THEN query2_dup.dup_reason   -- DUPLICATE_MOBILE_PHONE / DUPLICATE_EMAIL / DUPLICATE_ID
        ELSE NULL
    END AS reason_code,
    CASE
        WHEN query2_dup.event_enabled = 0
          OR query2_dup.is_blacklisted = 1
-         OR query2_dup.duplicate_client_id IS NOT NULL     THEN 0
+         OR query2_dup.dup_reason IS NOT NULL              THEN 0
        ELSE query2_dup.point_config                                 -- coin of the event, taken from the task config now
    END AS point_earned
 
@@ -470,7 +447,7 @@ Why: every processed event (credited or not) has a log row, so it is never proce
      ELSE NULL END
 14- issue_time = CASE WHEN query2.status = 1 THEN {{now_utc}} ELSE NULL END -- start time of this run, not the commit time
 15- lot_id = NULL -- filled in step 10
-16- duplicate_client_id = query2.duplicate_client_id -- set whenever a duplicate was found, even if another reason_code won
+16- duplicate_client_id = query2.duplicate_client_id -- newcomer_identity_block.client_id of the matching row; set whenever a duplicate was found, even if another reason_code won; NULL when no duplicate (or the block row has no client_id)
 17- create_date = {{now_utc}}
 18- update_date = {{now_utc}}
 ```
