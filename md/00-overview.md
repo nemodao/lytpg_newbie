@@ -1,15 +1,19 @@
 # HSB Loyalty – Newbie Task: overview for the developer / AI
 
-Source: https://nemodao.github.io/lytpg_newbie/ · Generated 2026-11-27.
+Source: https://nemodao.github.io/lytpg_newbie/ · Generated 2026-12-11.
 Give the AI this file + `01-data.md` + the ONE story file you are working on.
+
+**Change 1 (2026-12-11): 2 new events, first demo trade and first real trade.** If the code of Stories 1–9 already exists, build only
+what `02-change-1-trade-events.md` lists (ALTER + the ★ edits). In the story files an edit is marked inline as `★N` at the place of the edit.
 
 ## 1. What the Newbie Task is
 - A one-time reward pack for new clients of HSB Loyalty (the same backend serves HSB and MiTrade). It walks the client through
-  **Signup → KYC approved → First deposit (FTD)**. Each step gives a configured amount of coin.
+  **Signup → First demo trade → KYC approved → First deposit (FTD) → First real trade**. Each step gives a configured amount of coin.
 - Coin goes into the SAME wallet as the Trading and Check-in tasks (tables `point_lot`, `point_ledger`, `point_client_coin_snapshot`)
   and is spent through the existing redemption (TADA). No separate reward system.
 - Configuration lives at program → bundle → Newbie task (one row per task in `point_task_newbie`). An admin screen in Smart CRM edits it.
-- Events come from the BO table `bo_customer_event` (1 REGISTER = signup, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT = FTD).
+- Events come from the BO table `bo_customer_event` (1 REGISTER = signup, 2 FIRST_DEMO_DEAL = first demo trade, 20 OPEN_ACCOUNT = KYC approved,
+  30 FIRST_DEPOSIT = FTD, 40 FIRST_DEAL = first real trade; a trade counts when the position is opened, no volume / holding-time condition).
   The client group, deleted flag, ID number, email and mobile phone come from `crm_customer_base`.
 - Every processed event writes one row in `point_task_newbie_log` (credited or not, with the reason).
 
@@ -48,12 +52,13 @@ and balance. Story 9 (app APIs) reads config + log + events. Stories 4 and 8 wer
 - All datetimes in the DB are UTC. `tz_minutes` (e.g. 420 = GMT+7) is used only where the step says so (display, expiry day).
 
 ## 4. Key business rules (already decided)
-- Each event (signup / kyc / ftd) gives coin at most once per client, across all Newbie tasks and campaigns.
+- Each event (signup / first_trade_demo / kyc / ftd / first_trade_real) gives coin at most once per client, across all Newbie tasks and campaigns.
+- The first real trade can ALSO earn Trading task coin per lot. This is intended: do not block one with the other.
 - Duplicate checks (no coin, logged with a reason):
   - Source: `newcomer_identity_block` (written by the account-closure project when a closure is approved; `enabled` = 1 only).
     Accounts closed before go-live are not in it → not checked (accepted).
-  - Signup: mobile phone (prefix + number, digits only) found → `DUPLICATE_MOBILE_PHONE`; else email found → `DUPLICATE_EMAIL`.
-  - KYC / FTD: ID number found (`id_number` only, `id_type` ignored, empty `id_type` still checked) → `DUPLICATE_ID`.
+  - Signup and first demo trade: mobile phone (prefix + number, digits only) found → `DUPLICATE_MOBILE_PHONE`; else email found → `DUPLICATE_EMAIL`.
+  - KYC / FTD / first real trade: ID number found (`id_number` only, `id_type` ignored, empty `id_type` still checked) → `DUPLICATE_ID`.
   - Same rules for every partner (HSB and MiTrade). There is no "re-registration after account closure" exception.
 - Coin already credited is NEVER taken back (no clawback, no ledger type 7, no log status 2).
 - A deleted client (`crm_customer_base.deleted = 1`) gets no coin; nothing is taken back when an account is deleted.

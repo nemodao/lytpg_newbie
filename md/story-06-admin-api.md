@@ -1,7 +1,7 @@
 # Story 6: Admin API · Newbie task config
 
 Part of the HSB Loyalty Newbie Task brief. Read `00-overview.md` (context, how to read this brief) and `01-data.md` (tables) first.
-Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-11-27.
+Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-12-11.
 
 ## Task 1 · Admin API: POST /admin/newbieTask/save (NB1)
 
@@ -25,9 +25,11 @@ Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-1
 - 6- `request.tzMinutes`: int, required. Task time zone, e.g. 420 = GMT+7 (used for the coin expiry day)
 - 7- `request.periodFrom`, `request.periodTo`: datetime GMT+7, required. Campaign period [from, to)
 - 8- `request.signupEnabled`, `request.kycEnabled`, `request.ftdEnabled`: int 0 / 1, required. Switch of each event
-- 9- `request.signupPoint`, `request.kycPoint`, `request.ftdPoint`: long, required. Coin of each event
-- 10- `request.pointExpirationWindow`: int, required. Coin validity in days
-- 11- `request.termsFileCode`: string, optional. File code of the T&C PDF, returned by the CRM upload API `/crm/file/upload` (`result.fileCode`). Never a URL. Empty = no T&C file
+- **★1** 9- `request.firstTradeDemoEnabled`, `request.firstTradeRealEnabled`: int 0 / 1, required. Switch of the first demo trade / first real trade event
+- 10- `request.signupPoint`, `request.kycPoint`, `request.ftdPoint`: long, required. Coin of each event
+- **★2** 11- `request.firstTradeDemoPoint`, `request.firstTradeRealPoint`: long, required. Coin of the first demo trade / first real trade event
+- 12- `request.pointExpirationWindow`: int, required. Coin validity in days
+- 13- `request.termsFileCode`: string, optional. File code of the T&C PDF, returned by the CRM upload API `/crm/file/upload` (`result.fileCode`). Never a URL. Empty = no T&C file
 
 Next → step 1
 
@@ -43,7 +45,7 @@ Goal: validate each field
 
 > **Important, before you code this step**
 > Characters = Unicode code points, same as MySQL `varchar` (Java: `codePointCount`, not `String.length()`). 1 emoji = 1 character
-> Whole numbers: declare every number field as `Long` in the DTO (also tzMinutes, pointExpirationWindow and the 3 switches), so a too-big value still reaches the range rule. `420.0` → `ERROR_FIELD_NOT_WHOLE_NUMBER`; the string `"420"` is accepted as 420
+> Whole numbers: declare every number field as `Long` in the DTO (also tzMinutes, pointExpirationWindow and **★3** the 5 switches), so a too-big value still reaches the range rule. `420.0` → `ERROR_FIELD_NOT_WHOLE_NUMBER`; the string `"420"` is accepted as 420
 > Type errors are caught while reading the JSON, BEFORE every rule below, and only that 1 error is returned (the first bad field of the body): a decimal in a whole-number field → `ERROR_FIELD_NOT_WHOLE_NUMBER`; text in a number field, or an invalid datetime → `ERROR_FIELD_INVALID_FORMAT`
 > Datetime: parse strictly (not lenient). `2027-02-30 00:00:00` or `2027-01-01 24:00:00` → `ERROR_FIELD_INVALID_FORMAT` (never roll over to another day)
 
@@ -71,18 +73,25 @@ Goal: validate each field
 - 8- `request.signupEnabled`, `request.kycEnabled`, `request.ftdEnabled`
   - required → `ERROR_FIELD_REQUIRED`
   - 0 or 1 → `ERROR_FIELD_INVALID_VALUE` `{allowed: [0, 1]}`
-- 9- `request.signupPoint`, `request.kycPoint`, `request.ftdPoint`
+- **★4** 9- `request.firstTradeDemoEnabled`, `request.firstTradeRealEnabled`
+  - required → `ERROR_FIELD_REQUIRED`
+  - 0 or 1 → `ERROR_FIELD_INVALID_VALUE` `{allowed: [0, 1]}`
+- 10- `request.signupPoint`, `request.kycPoint`, `request.ftdPoint`
   - required (also when the event is off) → `ERROR_FIELD_REQUIRED`
   - whole number → `ERROR_FIELD_NOT_WHOLE_NUMBER`
   - 1 … 2147483647 → `ERROR_FIELD_OUT_OF_RANGE` `{min: 1, max: 2147483647}`
-- 10- `request.pointExpirationWindow`
+- **★5** 11- `request.firstTradeDemoPoint`, `request.firstTradeRealPoint`
+  - required (also when the event is off) → `ERROR_FIELD_REQUIRED`
+  - whole number → `ERROR_FIELD_NOT_WHOLE_NUMBER`
+  - 1 … 2147483647 → `ERROR_FIELD_OUT_OF_RANGE` `{min: 1, max: 2147483647}`
+- 12- `request.pointExpirationWindow`
   - required → `ERROR_FIELD_REQUIRED`
   - whole number → `ERROR_FIELD_NOT_WHOLE_NUMBER`
   - 1 … 7300 → `ERROR_FIELD_OUT_OF_RANGE` `{min: 1, max: 7300}`
-- 11- `request.termsFileCode`
+- 13- `request.termsFileCode`
   - when sent: max 255 characters → `ERROR_FIELD_TOO_LONG` `{max: 255}`
   - when sent: not a URL (contains no `://`) → `ERROR_FIELD_INVALID_FORMAT`
-- 12- `request.updateDateTs`
+- 14- `request.updateDateTs`
   - required when `request.id` has a value → `ERROR_FIELD_REQUIRED`
 
 Next → step 2.1, step 2.2
@@ -187,12 +196,16 @@ FOR UPDATE
 14- kyc_point = request.kycPoint
 15- ftd_enabled = request.ftdEnabled
 16- ftd_point = request.ftdPoint
-17- point_expiration_window = request.pointExpirationWindow
-18- terms_file_code = request.termsFileCode -- file code of the T&C PDF; NULL when empty = no T&C file
-19- create_date = UTC_TIMESTAMP()
-20- create_user = {{current_user}} -- CRM user of this request (QC4)
-21- update_date = UTC_TIMESTAMP()
-22- update_user = {{current_user}}
+17- first_trade_demo_enabled = request.firstTradeDemoEnabled  // ★6
+18- first_trade_demo_point = request.firstTradeDemoPoint  // ★6
+19- first_trade_real_enabled = request.firstTradeRealEnabled  // ★6
+20- first_trade_real_point = request.firstTradeRealPoint  // ★6
+21- point_expiration_window = request.pointExpirationWindow
+22- terms_file_code = request.termsFileCode -- file code of the T&C PDF; NULL when empty = no T&C file
+23- create_date = UTC_TIMESTAMP()
+24- create_user = {{current_user}} -- CRM user of this request (QC4)
+25- update_date = UTC_TIMESTAMP()
+26- update_user = {{current_user}}
 ```
 
 *(this path ends here)*
@@ -292,13 +305,13 @@ IF `request.updateDateTs` ≠ `queryStep8b.update_date`
 
 Goal: check the task keeps at least 1 event on while it is enabled
 
-Why: an enabled task with all 3 events off logs EVENT_DISABLED for every new client; those clients never get coin from this task, even if an event is turned on later
+Why: an enabled task with all events off logs EVENT_DISABLED for every new client; those clients never get coin from this task, even if an event is turned on later
 
 Next → step 9.1, step 9.2
 
 #### Step 9.1
 
-IF `queryStep8b.enabled = 0`, or at least one of `request.signupEnabled`, `request.kycEnabled`, `request.ftdEnabled` = 1
+IF `queryStep8b.enabled = 0`, or at least one of `request.signupEnabled`, `request.kycEnabled`, `request.ftdEnabled`**★7** , `request.firstTradeDemoEnabled`, `request.firstTradeRealEnabled` = 1
 
 → go to step 10
 
@@ -306,7 +319,7 @@ Next → step 10
 
 #### Step 9.2
 
-IF `queryStep8b.enabled = 1` and `request.signupEnabled` = `request.kycEnabled` = `request.ftdEnabled` = 0
+IF `queryStep8b.enabled = 1` and `request.signupEnabled` = `request.kycEnabled` = `request.ftdEnabled`**★8**  = `request.firstTradeDemoEnabled` = `request.firstTradeRealEnabled` = 0
 
 → ROLLBACK, return `ERROR_NEWBIE_NO_EVENT_ENABLED`
 
@@ -362,6 +375,10 @@ SET
    kyc_point               = request.kycPoint,
    ftd_enabled             = request.ftdEnabled,
    ftd_point               = request.ftdPoint,
+   first_trade_demo_enabled = request.firstTradeDemoEnabled,  -- ★9
+   first_trade_demo_point   = request.firstTradeDemoPoint,  -- ★9
+   first_trade_real_enabled = request.firstTradeRealEnabled,  -- ★9
+   first_trade_real_point   = request.firstTradeRealPoint,  -- ★9
    point_expiration_window = request.pointExpirationWindow,
    terms_file_code         = request.termsFileCode,          -- NULL = the T&C file was removed
    update_date             = UTC_TIMESTAMP(),
@@ -381,7 +398,7 @@ WHERE
 **What this API does**
 - Turns a Newbie task on or off. Screen: the switch on the Newbie task card of the bundle board
 - Each program has at most 1 enabled Newbie task (blocked here, whatever the state of the bundle / program)
-- A task with all 3 events off cannot be enabled (and Task 1 / NB1 cannot turn all 3 off while the task is enabled)
+- A task with all events off cannot be enabled (and Task 1 / NB1 cannot turn them all off while the task is enabled)
 - Turning on writes `enabled_time` = now. The engine counts only events at or after `enabled_time`: events that happened while the task was off are never credited
 - Turning off: clients keep the coin already credited. The engine also stops crediting late events of this task (events before `period_to` not processed yet), so turn an old campaign off only after it has finished
 - Permission: `point:newbieTask:enable`
@@ -462,7 +479,8 @@ WHERE id = queryStep2a.program_id
 FOR UPDATE
 
 -- queryStep3b: read the task again after the lock (locking read → latest committed values)
-SELECT enabled, signup_enabled, kyc_enabled, ftd_enabled
+SELECT enabled, signup_enabled, kyc_enabled, ftd_enabled,
+       first_trade_demo_enabled, first_trade_real_enabled  -- ★10
 FROM point_task_newbie
 WHERE id = request.id
 FOR UPDATE
@@ -512,13 +530,13 @@ Next → step 8
 
 Goal: check the task has at least 1 event on
 
-Why: an enabled task with all 3 events off logs EVENT_DISABLED for every new client; those clients never get coin from this task, even if an event is turned on later
+Why: an enabled task with all events off logs EVENT_DISABLED for every new client; those clients never get coin from this task, even if an event is turned on later
 
 Next → step 5.1, step 5.2
 
 #### Step 5.1
 
-IF at least one of `queryStep3b.signup_enabled`, `queryStep3b.kyc_enabled`, `queryStep3b.ftd_enabled` = 1
+IF at least one of `queryStep3b.signup_enabled`, `queryStep3b.kyc_enabled`, `queryStep3b.ftd_enabled`**★11** , `queryStep3b.first_trade_demo_enabled`, `queryStep3b.first_trade_real_enabled` = 1
 
 → go to step 6
 
@@ -526,7 +544,7 @@ Next → step 6
 
 #### Step 5.2
 
-IF all three = 0
+IF all **★12** five = 0
 
 → ROLLBACK, return `ERROR_NEWBIE_NO_EVENT_ENABLED`
 
@@ -696,7 +714,9 @@ SELECT EXISTS (SELECT 1 FROM point_task_newbie_log WHERE task_id = request.id) A
   "taskDescription": null, "enabled": 1, "enabledTime": "2027-01-05 10:00:00", "tzMinutes": 420,
   "periodFrom": "2027-01-01 00:00:00", "periodTo": "2027-07-01 00:00:00",
   "signupEnabled": 1, "signupPoint": 3000, "kycEnabled": 1, "kycPoint": 3000,
-  "ftdEnabled": 1, "ftdPoint": 4000, "pointExpirationWindow": 180,
+  "ftdEnabled": 1, "ftdPoint": 4000,
+  "firstTradeDemoEnabled": 1, "firstTradeDemoPoint": 1000, "firstTradeRealEnabled": 1, "firstTradeRealPoint": 5000,  // ★13
+  "pointExpirationWindow": 180,
   "termsFileCode": "a1b2c3d4e5", "termsUrl": "https://{file view host}/…a1b2c3d4e5",
   "hasData": true,
   "createUser": "admin01", "createDate": "2026-12-20 09:00:00",
@@ -711,7 +731,7 @@ SELECT EXISTS (SELECT 1 FROM point_task_newbie_log WHERE task_id = request.id) A
 ### Step 0
 
 **What this API does**
-- Lists the log rows of 1 Newbie task: one row per client per event (signup / kyc / ftd), credited or not, with the reason. Screen: Newbie task modal → tab Log
+- Lists the log rows of 1 Newbie task: one row per client per event (signup / first_trade_demo / kyc / ftd / first_trade_real), credited or not, with the reason. Screen: Newbie task modal → tab Log
 - Used by operations to answer "why did this client not get coin"
 - FE: normal view loads 20 rows per page; the Export button loads pages of 100 rows
 - Permission: `point:newbieTask:export`, checked only when `request.pageSize` ≥ 100 (export)
@@ -720,7 +740,7 @@ SELECT EXISTS (SELECT 1 FROM point_task_newbie_log WHERE task_id = request.id) A
 
 - 1- `request.taskId`: long, required
 - 2- `request.clientId`: long, optional, exact match
-- 3- `request.eventType`: optional: signup / kyc / ftd
+- **★14** 3- `request.eventType`: optional: signup / first_trade_demo / kyc / ftd / first_trade_real
 - 4- `request.status`: optional: 0 = not credited, 1 = credited
 - 5- `request.eventTime_begin`, `request.eventTime_end`: optional, datetime GMT+7 `yyyy-MM-dd HH:mm:ss`, both included
 - 6- `request.pageNo`, `request.pageSize`: optional, default 1 and 10; pageSize max 100
@@ -742,8 +762,8 @@ Goal: validate the request
   - ≥ 1 → `ERROR_FIELD_OUT_OF_RANGE` `{min: 1}`
 - 2- `request.clientId`
   - when sent: ≥ 1 → `ERROR_FIELD_OUT_OF_RANGE` `{min: 1}`
-- 3- `request.eventType`
-  - when sent: signup / kyc / ftd, case-insensitive, saved lower-case (QC13) → `ERROR_FIELD_INVALID_VALUE` `{allowed: [signup, kyc, ftd]}`
+- **★15** 3- `request.eventType`
+  - when sent: signup / first_trade_demo / kyc / ftd / first_trade_real, case-insensitive, saved lower-case (QC13) → `ERROR_FIELD_INVALID_VALUE` `{allowed: [signup, first_trade_demo, kyc, ftd, first_trade_real]}`
 - 4- `request.status`
   - when sent: 0 / 1 → `ERROR_FIELD_INVALID_VALUE` `{allowed: [0, 1]}`
 - 5- `request.eventTime_begin`, `request.eventTime_end`
@@ -858,7 +878,7 @@ Goal: queryStep5 = the log rows, then return `response.records` + `response.tota
 SELECT
    l.id,
    l.client_id,
-   l.event_type,                 -- signup / kyc / ftd
+   l.event_type,                 -- signup / first_trade_demo / kyc / ftd / first_trade_real
    l.event_time,
    l.status,                     -- 0 not credited, 1 credited
    l.reason_code,                -- why not credited
@@ -866,7 +886,7 @@ SELECT
    l.point_earned,               -- coin credited (0 when not credited)
    l.point_expiration_time,
    l.issue_time,
-   l.duplicate_client_id,        -- closed account that owned the phone / email (signup) or ID number (kyc / ftd); can be NULL
+   l.duplicate_client_id,        -- closed account that owned the phone / email (signup, first_trade_demo) or ID number (kyc / ftd / first_trade_real); can be NULL
    l.create_date
 FROM point_task_newbie_log AS l
 WHERE
@@ -899,9 +919,9 @@ LIMIT {{offset}}, request.pageSize
 
 - 1- `status = 0`, `EVENT_DISABLED`: the switch of this event was off in the task when the engine processed it → no coin
 - 2- `status = 0`, `CLIENT_BLACKLISTED`: the client was blacklisted for the program (or program + bundle) when the engine processed it → no coin
-- 3- `status = 0`, `DUPLICATE_MOBILE_PHONE`: signup only: the client's mobile phone belongs to a closed account (`newcomer_identity_block`, `duplicate_client_id`) → no coin
-- 4- `status = 0`, `DUPLICATE_EMAIL`: signup only: the client's email belongs to a closed account (phone checked first) → no coin
-- 5- `status = 0`, `DUPLICATE_ID`: kyc / ftd only: the client's ID number belongs to a closed account → no coin
+- 3- `status = 0`, `DUPLICATE_MOBILE_PHONE`: signup / first_trade_demo only: the client's mobile phone belongs to a closed account (`newcomer_identity_block`, `duplicate_client_id`) → no coin
+- 4- `status = 0`, `DUPLICATE_EMAIL`: signup / first_trade_demo only: the client's email belongs to a closed account (phone checked first) → no coin
+- 5- `status = 0`, `DUPLICATE_ID`: kyc / ftd / first_trade_real only: the client's ID number belongs to a closed account → no coin
 - 6- `status = 1`, `NULL`: coin credited
 
 *(this path ends here)*
@@ -929,6 +949,8 @@ SELECT
    n.signup_enabled, n.signup_point,
    n.kyc_enabled, n.kyc_point,
    n.ftd_enabled, n.ftd_point,
+   n.first_trade_demo_enabled, n.first_trade_demo_point,  -- ★16
+   n.first_trade_real_enabled, n.first_trade_real_point,  -- ★16
    n.point_expiration_window
 FROM point_task_newbie AS n
 WHERE n.program_id = request.programId
@@ -950,7 +972,9 @@ Enabled tasks first, like check-in and trading
   "taskId": 4101, "taskType": "newbie", "taskName": "HSB Newbie 2027", "enabled": 1, "tzMinutes": 420,
   "periodFrom": "2027-01-01 00:00:00", "periodTo": "2027-07-01 00:00:00",
   "signupEnabled": 1, "signupPoint": 3000, "kycEnabled": 1, "kycPoint": 3000,
-  "ftdEnabled": 1, "ftdPoint": 4000, "pointExpirationWindow": 180
+  "ftdEnabled": 1, "ftdPoint": 4000,
+  "firstTradeDemoEnabled": 1, "firstTradeDemoPoint": 1000, "firstTradeRealEnabled": 1, "firstTradeRealPoint": 5000,  // ★17
+  "pointExpirationWindow": 180
 }
 ```
 

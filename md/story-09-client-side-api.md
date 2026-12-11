@@ -1,14 +1,14 @@
 # Story 9: Client-side API · Newbie task page
 
 Part of the HSB Loyalty Newbie Task brief. Read `00-overview.md` (context, how to read this brief) and `01-data.md` (tables) first.
-Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-11-27.
+Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-12-11.
 
 ## Task 1 · Client-side API: POST /app/point/newbieTask/get (NB9)
 
 ### Step 0
 
 **What this API does**
-- Returns the Newbie task page of the logged-in client: the campaign and the status of the 3 tasks (Signup, KYC, First deposit). The app only reads `status`, it never calculates
+- Returns the Newbie task page of the logged-in client: the campaign and the status of the 5 tasks (Signup, First demo trade, KYC, First deposit, First real trade). The app only reads `status`, it never calculates
 - Shared by HSB and MiTrade: the same API and sign-in. The task is chosen by the client's own client group (`crm_customer_base.group_code`), like check-in and trading
 - Page hidden (`newbieTask = false`) when: no enabled Newbie task for the client's program, campaign not started, more than 7 days after the end, or the client is blacklisted
 - Not logged in: the app calls Task 2 (guest API) instead. Same response shape, so one adapter in the app
@@ -98,6 +98,8 @@ SELECT
    d.signup_enabled, d.signup_point,
    d.kyc_enabled,    d.kyc_point,
    d.ftd_enabled,    d.ftd_point,
+   d.first_trade_demo_enabled, d.first_trade_demo_point,  -- ★27
+   d.first_trade_real_enabled, d.first_trade_real_point,  -- ★27
    d.point_expiration_window,
    d.terms_file_code
 FROM promo_client_group AS a
@@ -143,18 +145,18 @@ IF queryStep3 returns 0 rows
 
 ### Step 4
 
-Goal: queryStep4 = the status of each of the 3 tasks for this client
+Goal: queryStep4 = the status of each of the 5 tasks for this client
 
 Why: one place decides the status, with the same source and rules as the engine (events from `bo_customer_event`, event time vs `event_from` / `period_to`, rewarded once across all campaigns)
 
 ```sql
--- queryStep4: status of each of the 3 tasks for this client. First matching WHEN wins
+-- queryStep4: status of each of the 5 tasks for this client. First matching WHEN wins
 WITH e AS (                                                                               -- the client's events (same source as the engine, Story 7 Query 2)
    SELECT event_type,
           CAST('1970-01-01 00:00:00' AS DATETIME(3)) + INTERVAL event_time * 1000 MICROSECOND AS event_time   -- epoch ms → datetime(3) UTC
    FROM bo_customer_event
    WHERE client_id = request.clientId
-     AND event_type IN (1, 20, 30)                                                        -- 1 REGISTER, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT
+     AND event_type IN (1, 2, 20, 30, 40)                                                 -- 1 REGISTER, 2 FIRST_DEMO_DEAL, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT, 40 FIRST_DEAL  -- ★28
      AND event_time > 0                                                                   -- event_time <= 0 = no event
 ),
 ev AS (
@@ -167,6 +169,12 @@ ev AS (
    UNION ALL
    SELECT 'ftd', queryStep3.ftd_enabled, queryStep3.ftd_point,
           (SELECT e.event_time FROM e WHERE e.event_type = 30)                            -- NULL = no deposit yet
+   UNION ALL  -- ★29
+   SELECT 'first_trade_demo', queryStep3.first_trade_demo_enabled, queryStep3.first_trade_demo_point,  -- ★29
+          (SELECT e.event_time FROM e WHERE e.event_type = 2)                             -- NULL = no demo trade yet (no fallback)  -- ★29
+   UNION ALL  -- ★29
+   SELECT 'first_trade_real', queryStep3.first_trade_real_enabled, queryStep3.first_trade_real_point,  -- ★29
+          (SELECT e.event_time FROM e WHERE e.event_type = 40)                            -- NULL = no real trade yet (no fallback)  -- ★29
 )
 SELECT
    ev.event_type,
@@ -176,8 +184,9 @@ SELECT
    l.point_expiration_time,                                                               -- UTC
    CASE
       WHEN l.status = 1                            THEN 'done'          -- coin credited by this task
-      WHEN l.status = 0                            THEN 'not_eligible'  -- processed without coin (duplicate email / phone / ID, blacklist, event off at that time)
-      -- a card that already has a log stays visible even if the admin switches the event off later
+      WHEN l.reason_code = 'EVENT_DISABLED'        THEN 'hidden'        -- processed while the event was off → card hidden (all 5 events)  -- ★30
+      WHEN l.status = 0                            THEN 'not_eligible'  -- processed without coin (duplicate email / phone / ID, blacklist)
+      -- a card that already has a log stays visible even if the admin switches the event off later (except EVENT_DISABLED logs: hidden above)
       WHEN ev.event_enabled = 0                    THEN 'hidden'        -- event switched off in the task, no log yet
       WHEN EXISTS (SELECT 1 FROM point_task_newbie_log AS o
                    WHERE o.client_id = request.clientId
@@ -195,17 +204,17 @@ FROM ev
          ON l.client_id = request.clientId
         AND l.task_id = queryStep3.task_id
         AND l.event_type = ev.event_type                 -- UNIQUE KEY uk_client_task_event → at most 1 row
-ORDER BY FIELD(ev.event_type, 'signup', 'kyc', 'ftd')
+ORDER BY FIELD(ev.event_type, 'signup', 'first_trade_demo', 'kyc', 'ftd', 'first_trade_real')  -- ★31
 ```
 
-**Closed lists (lower-case). `tasks[].eventType`: signup / kyc / ftd. `tasks[].status` (what the app shows: wireframe `docs/mock_app.html`):**
+**Closed lists (lower-case). `tasks[].eventType`: **★32** signup / first_trade_demo / kyc / ftd / first_trade_real. `tasks[].status` (what the app shows: wireframe `docs/mock_app.html`):**
 
 - 1- `todo`: not done yet → coin to earn + action button. A logged-in client is never signup = todo (no REGISTER event → the CRM create_date is used); only the guest API returns signup = todo
 - 2- `processing`: done, the engine has not processed it yet: usually < 1 minute, at the latest the next daily run (event written more than 2 hours late)
 - 3- `done`: coin credited → point earned, issue date, expiry
-- 4- `not_eligible`: processed without coin (duplicate email / mobile phone at signup, duplicate ID at KYC / FTD, blacklist, event off at that time) → dimmed card
+- 4- `not_eligible`: processed without coin (duplicate email / mobile phone at signup / first demo trade, duplicate ID at KYC / FTD / first real trade, blacklist) → dimmed card
 - 5- `expired`: not done and the campaign has ended → dimmed card (shown up to 7 days after the end)
-- 6- `hidden`: never sent to the app: event switched off (and no log yet), done before the campaign, or rewarded by an earlier campaign
+- 6- `hidden`: never sent to the app: event switched off (no log yet, or processed while off: log reason EVENT_DISABLED), done before the campaign, or rewarded by an earlier campaign
 
 Next → step 4.1, step 4.2
 
@@ -219,7 +228,7 @@ Next → step 5
 
 #### Step 4.2
 
-IF all 3 are `hidden`
+IF all rows are `hidden`
 
 → return `response.newbieTask` = false
 
@@ -229,7 +238,7 @@ IF all 3 are `hidden`
 
 Goal: build the response from queryStep3 and queryStep4
 
-`response.tasks` = rows of queryStep4 with status ≠ `hidden`, always in the order signup, kyc, ftd; `response.tasks[].point` (whole number) = `point_earned` when status is done, else `point_config`
+`response.tasks` = rows of queryStep4 with status ≠ `hidden`, always in the order **★33** signup, first_trade_demo, kyc, ftd, first_trade_real; `response.tasks[].point` (whole number) = `point_earned` when status is done, else `point_config`
 
 `response.tasks[].issueTime`, `response.tasks[].pointExpirationTime` = from the log only when status = done, otherwise null
 
@@ -256,13 +265,15 @@ Every datetime: ISO 8601 UTC with "Z", cut to whole seconds (no .SSS; same helpe
     "tzMinutes": 420, "pointExpirationWindow": 180, "ended": false,
     "termsUrl": "https://{file view host}/…a1b2c3d4e5"
   },
-  "totalPoint": 10000,
+  "totalPoint": 16000,
   "earnedPoint": 3000,
   "tasks": [
     {"eventType": "signup", "status": "done", "point": 3000,
      "issueTime": "2027-01-05T03:31:00Z", "pointExpirationTime": "2027-07-04T16:59:59Z"},
+    {"eventType": "first_trade_demo", "status": "todo", "point": 1000, "issueTime": null, "pointExpirationTime": null},  // ★34
     {"eventType": "kyc", "status": "processing", "point": 3000, "issueTime": null, "pointExpirationTime": null},
-    {"eventType": "ftd", "status": "todo", "point": 4000, "issueTime": null, "pointExpirationTime": null}
+    {"eventType": "ftd", "status": "todo", "point": 4000, "issueTime": null, "pointExpirationTime": null},
+    {"eventType": "first_trade_real", "status": "todo", "point": 5000, "issueTime": null, "pointExpirationTime": null}  // ★35
   ]
 }
 ```
@@ -350,6 +361,8 @@ SELECT
    d.signup_enabled, d.signup_point,
    d.kyc_enabled,    d.kyc_point,
    d.ftd_enabled,    d.ftd_point,
+   d.first_trade_demo_enabled, d.first_trade_demo_point,  -- ★36
+   d.first_trade_real_enabled, d.first_trade_real_point,  -- ★36
    d.point_expiration_window,
    d.terms_file_code
 FROM promo_client_group AS a
@@ -400,6 +413,13 @@ SELECT 'kyc', queryStep3.kyc_point,
 UNION ALL
 SELECT 'ftd', queryStep3.ftd_point,
        CASE WHEN queryStep3.ftd_enabled = 0 THEN 'hidden' WHEN {{now_utc}} < queryStep3.period_to THEN 'todo' ELSE 'expired' END
+UNION ALL  -- ★37
+SELECT 'first_trade_demo', queryStep3.first_trade_demo_point,  -- ★37
+       CASE WHEN queryStep3.first_trade_demo_enabled = 0 THEN 'hidden' WHEN {{now_utc}} < queryStep3.period_to THEN 'todo' ELSE 'expired' END  -- ★37
+UNION ALL  -- ★37
+SELECT 'first_trade_real', queryStep3.first_trade_real_point,  -- ★37
+       CASE WHEN queryStep3.first_trade_real_enabled = 0 THEN 'hidden' WHEN {{now_utc}} < queryStep3.period_to THEN 'todo' ELSE 'expired' END  -- ★37
+ORDER BY FIELD(event_type, 'signup', 'first_trade_demo', 'kyc', 'ftd', 'first_trade_real')  -- ★37
 ```
 
 Next → step 4.1, step 4.2
@@ -414,7 +434,7 @@ Next → step 5
 
 #### Step 4.2
 
-IF all 3 are `hidden`
+IF all rows are `hidden`
 
 → return `response.newbieTask` = false
 

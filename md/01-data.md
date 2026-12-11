@@ -1,6 +1,6 @@
 # Newbie Task – data model
 
-Source: https://nemodao.github.io/lytpg_newbie/ (tab 2). Generated 2026-11-27.
+Source: https://nemodao.github.io/lytpg_newbie/ (tab 2). Generated 2026-12-11.
 Datetime columns are UTC. Column comments in the DDL are in Chinese (same as the existing tables).
 
 2 new tables. 3 existing tables are read only: the BO event table `bo_customer_event` (event source, section 2.3), the identity block table `newcomer_identity_block` (duplicate-check source, section 2.4) and the CRM client table `crm_customer_base` (client group, deleted, ID number, email, mobile phone). The end of the tab suggests indexes.
@@ -12,7 +12,7 @@ Datetime columns are UTC. Column comments in the DDL are in Chinese (same as the
 
 ### 2.1 `point_task_newbie`: configuration
 
-- Each row = the Newbie task of 1 program, covering all 3 tasks (Signup, KYC, First deposit).
+- Each row = the Newbie task of 1 program, covering all 5 tasks (Signup, First demo trade, KYC, First deposit, First real trade).
 - Relation: program → task bundle → task (like other tasks).
 - Each program has at most 1 `enabled = 1` row (like Trading).
 
@@ -34,6 +34,10 @@ Datetime columns are UTC. Column comments in the DDL are in Chinese (same as the
 | `kyc_point` | bigint, 3000 | Coin credited on KYC approval. Integer ≥ 1 (admin API rejects 0; to turn the event off, use its own switch).<br>Edits: apply only to events processed after the edit. |
 | `ftd_enabled` | tinyint, 0 | Switch for the First deposit task.<br>= 0: ftd event logs `EVENT_DISABLED`, no credit.<br>Turned back to 1: no retroactive credit. |
 | `ftd_point` | bigint, 4000 | Coin credited on first deposit. Integer ≥ 1 (admin API rejects 0; to turn the event off, use its own switch).<br>Edits: apply only to events processed after the edit. |
+| `first_trade_demo_enabled` | tinyint, 0 | Switch for the First demo trade task.<br>= 0: first_trade_demo event logs `EVENT_DISABLED`, no credit.<br>Turned back to 1: no retroactive credit. |
+| `first_trade_demo_point` | bigint, 0 | Coin credited when the client opens the first demo position. Integer ≥ 1, the admin must type it (admin API rejects 0; default 0 only lets the column be added to a table that already has rows).<br>Edits: apply only to events processed after the edit. |
+| `first_trade_real_enabled` | tinyint, 0 | Switch for the First real trade task.<br>= 0: first_trade_real event logs `EVENT_DISABLED`, no credit.<br>Turned back to 1: no retroactive credit. |
+| `first_trade_real_point` | bigint, 0 | Coin credited when the client opens the first real position. Integer ≥ 1, the admin must type it (admin API rejects 0; default 0 only lets the column be added to a table that already has rows).<br>Edits: apply only to events processed after the edit. |
 | `point_expiration_window` | int, 180 | Coin expiry in days (N).<br>`point_lot.point_expiration_time` = 23:59:59 (`tz_minutes` time) of (credit date + N), like Trading. |
 | `create_date` | datetime | Config creation time |
 | `create_user` | varchar(64) | Created by |
@@ -60,6 +64,10 @@ CREATE TABLE `point_task_newbie` (
   `kyc_point` bigint NOT NULL DEFAULT '3000' COMMENT 'KYC任务奖励积分',
   `ftd_enabled` tinyint NOT NULL DEFAULT '0' COMMENT '首次入金任务开关（默认关）',
   `ftd_point` bigint NOT NULL DEFAULT '4000' COMMENT '首次入金任务奖励积分',
+  `first_trade_demo_enabled` tinyint NOT NULL DEFAULT '0' COMMENT '模拟账户首次交易任务开关（默认关）',
+  `first_trade_demo_point` bigint NOT NULL DEFAULT '0' COMMENT '模拟账户首次交易奖励积分（后台必填，≥1）',
+  `first_trade_real_enabled` tinyint NOT NULL DEFAULT '0' COMMENT '真实账户首次交易任务开关（默认关）',
+  `first_trade_real_point` bigint NOT NULL DEFAULT '0' COMMENT '真实账户首次交易奖励积分（后台必填，≥1）',
   `point_expiration_window` int NOT NULL DEFAULT '180' COMMENT '积分有效期(天)',
   `terms_file_code` varchar(255) DEFAULT NULL COMMENT '活动条款 T&C PDF 的文件编码（/crm/file/upload 返回的 fileCode，不存 URL）；为空=无条款文件',
   `create_date` datetime DEFAULT CURRENT_TIMESTAMP,
@@ -70,7 +78,7 @@ CREATE TABLE `point_task_newbie` (
   KEY `idx_program_enabled` (`program_id`,`enabled`),
   KEY `idx_period` (`period_from`,`period_to`),
   CONSTRAINT `chk_enabled_time` CHECK (`enabled` = 0 OR `enabled_time` IS NOT NULL)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='新手任务配置（注册/KYC/首次入金 合并为一条）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='新手任务配置（注册/模拟首单/KYC/首次入金/真实首单 合并为一条）';
 ```
 
 ### 2.2 `point_task_newbie_log`: result of each event
@@ -88,7 +96,7 @@ CREATE TABLE `point_task_newbie` (
 | `task_bundle_id` | bigint | Task's bundle at processing time (copied from config) |
 | `task_id` | bigint | Newbie task that processed the event (`point_task_newbie.id`) |
 | `client_id` | bigint | Client (`crm_customer_base.client_id`) |
-| `event_type` | varchar(16) | `signup` / `kyc` / `ftd`, lowercase |
+| `event_type` | varchar(16) | `signup` / `first_trade_demo` / `kyc` / `ftd` / `first_trade_real`, lowercase (longest value 16 characters, fits the column) |
 | `event_time` | datetime(3) | When the event happened (UTC).<br>Taken from `bo_customer_event.event_time` (epoch milliseconds, converted to datetime(3) UTC).<br>Used to check whether the event falls in [`period_from`, `period_to`). |
 | `status` | tinyint | 1 = coin credited<br>0 = not credited (see `reason_code`) |
 | `reason_code` | varchar(32) | Why not credited (code table below).<br>Empty when credited normally. |
@@ -98,7 +106,7 @@ CREATE TABLE `point_task_newbie` (
 | `point_expiration_time` | datetime | Time the coin lot expires (UTC); NULL if not credited |
 | `issue_time` | datetime | Start time of the run that credited the coin (UTC); NULL if not credited |
 | `lot_id` | bigint | Coin lot in `point_lot` created for this row (at most 1 lot).<br>NULL if not credited. |
-| `duplicate_client_id` | bigint unsigned | The closed account that used this mobile phone / email (signup event) or ID number (kyc / ftd event) = `newcomer_identity_block.client_id` of the matching block row.<br>Set whenever the engine finds a duplicate, even when `reason_code` is another code (`EVENT_DISABLED`, `CLIENT_BLACKLISTED`).<br>NULL when there is no duplicate, or when the block row has no `client_id` (that column is for tracing only and allows NULL). |
+| `duplicate_client_id` | bigint unsigned | The closed account that used this mobile phone / email (signup, first_trade_demo events) or ID number (kyc / ftd / first_trade_real events) = `newcomer_identity_block.client_id` of the matching block row.<br>Set whenever the engine finds a duplicate, even when `reason_code` is another code (`EVENT_DISABLED`, `CLIENT_BLACKLISTED`).<br>NULL when there is no duplicate, or when the block row has no `client_id` (that column is for tracing only and allows NULL). |
 | `create_date` | datetime | Time the engine processed the event and created the row |
 | `update_date` | datetime | When the row was last changed (e.g. when `lot_id` is set) |
 
@@ -108,10 +116,10 @@ CREATE TABLE `point_task_newbie` (
 |---|---|---|
 | (empty) | 1 | Normal coin credit |
 | `CLIENT_BLACKLISTED` | 0 | At processing time, the client has a `client_promotion_blacklist` row with `enabled` = 1 blocking the task's program or bundle.<br>Unblocked later: no retroactive credit (like Trading). |
-| `EVENT_DISABLED` | 0 | At processing time, the event's own switch (`signup_enabled` / `kyc_enabled` / `ftd_enabled`) = 0.<br>Turned back to 1: no retroactive credit. |
-| `DUPLICATE_MOBILE_PHONE` | 0 | Signup event only. `mobile_phone_prefix` + `mobile_phone` (digits only) is in `newcomer_identity_block` (`unique_type` = 0, `enabled` = 1). Checked before the email. |
-| `DUPLICATE_EMAIL` | 0 | Signup event only, mobile phone not a duplicate. `email` (trimmed, lower case) is in `newcomer_identity_block` (`unique_type` = 1, `enabled` = 1). |
-| `DUPLICATE_ID` | 0 | Kyc / ftd event only. `id_number` (trimmed, upper case) is in `newcomer_identity_block` (`unique_type` = 2, `enabled` = 1). `id_type` is not compared. |
+| `EVENT_DISABLED` | 0 | At processing time, the event's own switch (`signup_enabled` / `first_trade_demo_enabled` / `kyc_enabled` / `ftd_enabled` / `first_trade_real_enabled`) = 0.<br>Turned back to 1: no retroactive credit. |
+| `DUPLICATE_MOBILE_PHONE` | 0 | Signup and first_trade_demo events only. `mobile_phone_prefix` + `mobile_phone` (digits only) is in `newcomer_identity_block` (`unique_type` = 0, `enabled` = 1). Checked before the email. |
+| `DUPLICATE_EMAIL` | 0 | Signup and first_trade_demo events only, mobile phone not a duplicate. `email` (trimmed, lower case) is in `newcomer_identity_block` (`unique_type` = 1, `enabled` = 1). |
+| `DUPLICATE_ID` | 0 | kyc / ftd / first_trade_real events only. `id_number` (trimmed, upper case) is in `newcomer_identity_block` (`unique_type` = 2, `enabled` = 1). `id_type` is not compared. |
 
 #### Example
 
@@ -124,25 +132,33 @@ CREATE TABLE `point_task_newbie` (
 | `signup_point` | 3000 |
 | `kyc_point` | 3000 |
 | `ftd_point` | 4000 |
+| `first_trade_demo_point` | 1000 |
+| `first_trade_real_point` | 5000 |
 | `point_expiration_window` | 180 |
 
 **Sequence of events:**
 
-1. Client 7200011 signs up, gets KYC approved, then makes the first deposit → 3 rows with `status` = 1.
+1. Client 7200011 signs up, opens the first demo position, gets KYC approved, makes the first deposit, then opens the first real position → 5 rows with `status` = 1.
 2. Client 7200011 closes the account (after go-live on PRD). The account-closure project writes 7200011's mobile phone, email and ID number into `newcomer_identity_block`. Later they re-register as client 7200012 with a new mobile phone and the same email → Signup: `DUPLICATE_EMAIL`, not credited.
 3. Client 7200013 registers with a new email and phone → 3000 Signup coin credited.
 4. Client 7200013 gets KYC approved with the same `id_number` as 7200011 → KYC: `DUPLICATE_ID`, not credited. The Signup coin already credited to 7200013 is kept (no clawback).
+5. Client 7200012 opens the first demo position → First demo trade checks the mobile phone / email like Signup: the email is still a duplicate → `DUPLICATE_EMAIL`, not credited.
+6. Client 7200013 opens the first real position → First real trade checks the ID number like KYC: still a duplicate → `DUPLICATE_ID`, no Newbie credit. This trade still earns Trading Task coin per lot as usual.
 
 **Result in `point_task_newbie_log`:**
 
 | client_id | event_type | status | reason_code | point_config | point_earned | duplicate_client_id |
 |---|---|---|---|---|---|---|
 | 7200011 | signup | 1 |  | 3000 | 3000 |  |
+| 7200011 | first_trade_demo | 1 |  | 1000 | 1000 |  |
 | 7200011 | kyc | 1 |  | 3000 | 3000 |  |
 | 7200011 | ftd | 1 |  | 4000 | 4000 |  |
+| 7200011 | first_trade_real | 1 |  | 5000 | 5000 |  |
 | 7200012 | signup | 0 | DUPLICATE_EMAIL | 3000 | 0 | 7200011 |
 | 7200013 | signup | 1 |  | 3000 | 3000 |  |
 | 7200013 | kyc | 0 | DUPLICATE_ID | 3000 | 0 | 7200011 |
+| 7200012 | first_trade_demo | 0 | DUPLICATE_EMAIL | 1000 | 0 | 7200011 |
+| 7200013 | first_trade_real | 0 | DUPLICATE_ID | 5000 | 0 | 7200011 |
 
 DDL point_task_newbie_log
 
@@ -153,8 +169,8 @@ CREATE TABLE `point_task_newbie_log` (
   `task_bundle_id` bigint unsigned NOT NULL COMMENT '任务包ID',
   `task_id` bigint unsigned NOT NULL COMMENT '新手任务ID (point_task_newbie.id)',
   `client_id` bigint unsigned NOT NULL COMMENT '客户ID',
-  `event_type` varchar(16) NOT NULL COMMENT '事件：signup / kyc / ftd（小写）',
-  `event_time` datetime(3) NOT NULL COMMENT '事件发生时间(UTC)：bo_customer_event.event_time（1 注册 / 20 开户=KYC审核通过 / 30 首次入金）',
+  `event_type` varchar(16) NOT NULL COMMENT '事件：signup / first_trade_demo / kyc / ftd / first_trade_real（小写）',
+  `event_time` datetime(3) NOT NULL COMMENT '事件发生时间(UTC)：bo_customer_event.event_time（1 注册 / 2 模拟首单 / 20 开户=KYC审核通过 / 30 首次入金 / 40 真实首单）',
   `status` tinyint NOT NULL COMMENT '1-已发放，0-未发放（见 reason_code）',
   `reason_code` varchar(32) DEFAULT NULL COMMENT '未发放原因',
   `point_config` bigint NOT NULL DEFAULT '0' COMMENT '处理时配置的奖励积分（锁定）',
@@ -163,7 +179,7 @@ CREATE TABLE `point_task_newbie_log` (
   `point_expiration_time` datetime DEFAULT NULL COMMENT '积分批次过期时间(UTC)，未发放为NULL',
   `issue_time` datetime DEFAULT NULL COMMENT '发放时间(UTC)',
   `lot_id` bigint DEFAULT NULL COMMENT 'point_lot.id（每条日志最多一个批次）',
-  `duplicate_client_id` bigint unsigned DEFAULT NULL COMMENT '重复时先注册的客户ID（注册：邮箱/手机号重复；KYC/首次入金：证件号重复）',
+  `duplicate_client_id` bigint unsigned DEFAULT NULL COMMENT '重复时先注册的客户ID（注册/模拟首单：邮箱/手机号重复；KYC/首次入金/真实首单：证件号重复）',
   `create_date` datetime DEFAULT CURRENT_TIMESTAMP,
   `update_date` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -176,16 +192,19 @@ CREATE TABLE `point_task_newbie_log` (
 
 ### 2.3 `bo_customer_event`: event source (BO table, read only)
 
-- Existing BO table, in the same DB `mt5_crm` as `crm_customer_base` (also on PRD). BO writes 1 row as soon as the event happens (real time for all 3 events 1 / 20 / 30); UNIQUE key (`client_id`, `event_type`) → at most 1 row per client per event type. Confirmed by Eva on 2026-11-26, including 20 OPEN_ACCOUNT = when KYC is approved, for both HSB and MiTrade clients.
+- Existing BO table, in the same DB `mt5_crm` as `crm_customer_base` (also on PRD). BO writes rows with a job that runs every minute (`create_date` is always at second :06): usually less than 1 minute late, rarely up to about 4.5 hours late (UAT check 2026-12-11, all 5 events). Rows written more than 2 hours late are handled by the daily Job (Story 7). UNIQUE key (`client_id`, `event_type`) → at most 1 row per client per event type. Confirmed by Eva on 2026-11-26, including 20 OPEN_ACCOUNT = when KYC is approved, for both HSB and MiTrade clients.
 - `event_time`: epoch milliseconds, UTC. `event_time` ≤ 0 = treated as no event.
-- Newbie uses only 3 event types; every other type is ignored (including 10 KYC_SUBMIT: only the submission, not yet approved).
+- Newbie uses only 5 event types; every other type is ignored (including 10 KYC_SUBMIT: only the submission, not yet approved).
+- The first demo / real trade is read only from this table, with no fallback to `crm_customer_base.first_demo_trade_time` / `first_real_trade_time`: UAT check 2026-12-11, since 2026 the event table matches CRM 100% (202 / 202 demo trades, 151 / 151 real trades) and is even more complete than CRM.
 
 | event_type | Name in enum CustomerEvent | Newbie |
 |---|---|---|
 | 1 | REGISTER | signup |
+| 2 | FIRST_DEMO_DEAL | first_trade_demo (when the first demo position is opened) |
 | 20 | OPEN_ACCOUNT | kyc (when KYC is approved) |
 | 30 | FIRST_DEPOSIT | ftd |
-| 2, 10, 40, 50, 51, 60, 61 | FIRST_DEMO_DEAL, KYC_SUBMIT, FIRST_DEAL, FIRST_WITHDRAWAL, WITHDRAWAL_GT3000, STOPOUT_DEAL, LAST_STOPOUT_DEAL | Not used |
+| 40 | FIRST_DEAL | first_trade_real (when the first real position is opened) |
+| 10, 50, 51, 60, 61 | KYC_SUBMIT, FIRST_WITHDRAWAL, WITHDRAWAL_GT3000, STOPOUT_DEAL, LAST_STOPOUT_DEAL | Not used |
 
 DDL bo_customer_event (existing)
 

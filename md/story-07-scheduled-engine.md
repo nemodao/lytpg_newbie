@@ -1,18 +1,19 @@
 # Story 7: Scheduled Engine · newbieTaskCalculation
 
 Part of the HSB Loyalty Newbie Task brief. Read `00-overview.md` (context, how to read this brief) and `01-data.md` (tables) first.
-Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-11-27.
+Source: https://nemodao.github.io/lytpg_newbie/ (tab 3 Canvas). Generated 2026-12-11.
 
 ## Task 1 · Scheduled Engine: newbieTaskCalculation
 
 ### Step 0
 
 **What this engine does**
-- Gives Newbie coin to new clients for 3 one-time events: Signup (account created), KYC (KYC approved), FTD (first deposit)
-- Reads the events from `bo_customer_event` (1 REGISTER, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT), only for clients whose latest live row in `crm_customer_base` is in the client group of a program that has an enabled Newbie task
+- Gives Newbie coin to new clients for 5 one-time events: Signup (account created), first demo trade, KYC (KYC approved), FTD (first deposit), first real trade
+- Reads the events from `bo_customer_event` (1 REGISTER, 2 FIRST_DEMO_DEAL, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT, 40 FIRST_DEAL; a trade counts at the moment the position is opened), only for clients whose latest live row in `crm_customer_base` is in the client group of a program that has an enabled Newbie task
 - Each event gets coin at most once per client, across all Newbie tasks. Coin amount and validity come from the task config
 - Writes 1 row in `point_task_newbie_log` per event (credited or not, with the reason). For a credited event: also a lot, a ledger row and the client's balance
-- Anti-abuse: Signup gets no coin when its mobile phone or email is in `newcomer_identity_block` (identities of closed accounts); KYC / FTD get no coin when its ID number is there. Coin already credited is never taken back
+- Anti-abuse: Signup gets no coin when its mobile phone or email is in `newcomer_identity_block` (identities of closed accounts); First demo trade checks the mobile phone / email like Signup; KYC / FTD / first real trade get no coin when the ID number is there. Coin already credited is never taken back
+- First real trade: the same trade can also earn Trading task coin. This is intended (Nemo 2026-12-11): do not block one with the other
 
 Next → step 1
 
@@ -92,6 +93,8 @@ SELECT
    d.signup_enabled,  d.signup_point,               -- per-event switch (1 = on, 0 = off) + coin of the event
    d.kyc_enabled,     d.kyc_point,
    d.ftd_enabled,     d.ftd_point,
+   d.first_trade_demo_enabled, d.first_trade_demo_point,   -- first demo trade (bo_customer_event type 2)  -- ★18
+   d.first_trade_real_enabled, d.first_trade_real_point,   -- first real trade (bo_customer_event type 40)  -- ★18
    d.point_expiration_window                        -- coin validity, in days
 
 FROM promo_client_group AS a
@@ -124,13 +127,16 @@ Next → step 4
 
 ### Step 4
 
-Goal: Query 2 = the events (signup / kyc / ftd) to process for each task in Query 1, one row per event, with `status`, `reason_code`, `point_earned` already decided
+Goal: Query 2 = the events (signup / first_trade_demo / kyc / ftd / first_trade_real) to process for each task in Query 1, one row per event, with `status`, `reason_code`, `point_earned` already decided
+
+**★19** Outside this SQL: your id cursor on `bo_customer_event` and the endpoint `/init/newbieTask/replay` must also read event types 2 and 40 (today only 1 / 20 / 30)
 
 ```sql
 WITH query2_event AS (
 
    -- Events come from bo_customer_event (BO table, same DB mt5_crm; UNIQUE (client_id, event_type) → at most 1 row per client per event).
-   -- Only 3 event types are used: 1 REGISTER = signup, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT = ftd.
+   -- Only 5 event types are used: 1 REGISTER = signup, 20 OPEN_ACCOUNT = KYC approved, 30 FIRST_DEPOSIT = ftd,
+   --   2 FIRST_DEMO_DEAL = first_trade_demo, 40 FIRST_DEAL = first_trade_real (no volume / holding-time condition).
    -- Every other type is ignored (10 KYC_SUBMIT is only the submission, not the approval).
    -- crm_customer_base is still joined for the client group, deleted, the ID number, the email and the mobile phone.
 
@@ -145,8 +151,8 @@ WITH query2_event AS (
    SELECT
        query1.program_id, query1.task_bundle_id, query1.task_id, query1.tz_minutes, query1.point_expiration_window,
        c.client_id,
-       c.id_number,                                 -- ID number: duplicate check of kyc / ftd
-       c.email,                                     -- email + mobile phone: duplicate check of signup
+       c.id_number,                                 -- ID number: duplicate check of kyc / ftd / first_trade_real
+       c.email,                                     -- email + mobile phone: duplicate check of signup / first_trade_demo
        c.mobile_phone,
        c.mobile_phone_prefix,
        c.create_date,                               -- CRM registration time, used to know who registered first (duplicate check)
@@ -178,8 +184,8 @@ WITH query2_event AS (
    SELECT
        query1.program_id, query1.task_bundle_id, query1.task_id, query1.tz_minutes, query1.point_expiration_window,
        c.client_id,
-       c.id_number,                                 -- ID number: duplicate check of kyc / ftd
-       c.email,                                     -- email + mobile phone: duplicate check of signup
+       c.id_number,                                 -- ID number: duplicate check of kyc / ftd / first_trade_real
+       c.email,                                     -- email + mobile phone: duplicate check of signup / first_trade_demo
        c.mobile_phone,
        c.mobile_phone_prefix,
        c.create_date,                               -- CRM registration time, used to know who registered first (duplicate check)
@@ -211,8 +217,8 @@ WITH query2_event AS (
    SELECT
        query1.program_id, query1.task_bundle_id, query1.task_id, query1.tz_minutes, query1.point_expiration_window,
        c.client_id,
-       c.id_number,                                 -- ID number: duplicate check of kyc / ftd
-       c.email,                                     -- email + mobile phone: duplicate check of signup
+       c.id_number,                                 -- ID number: duplicate check of kyc / ftd / first_trade_real
+       c.email,                                     -- email + mobile phone: duplicate check of signup / first_trade_demo
        c.mobile_phone,
        c.mobile_phone_prefix,
        c.create_date,                               -- CRM registration time, used to know who registered first (duplicate check)
@@ -235,6 +241,74 @@ WITH query2_event AS (
        AND e.event_time >= TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', GREATEST(query1.event_from, {{scan_from}})) DIV 1000
        AND e.event_time <  TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', query1.period_to) DIV 1000
        AND e.event_time >= TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', {{scan_from}}) DIV 1000   -- same bound as a constant: lets MySQL read the index (event_type, event_time) first
+
+   UNION ALL  -- ★20
+
+   -- ========================================================================  -- ★20
+   -- (d) first_trade_demo: bo_customer_event.event_type = 2 (FIRST_DEMO_DEAL)  -- ★20
+   -- ========================================================================  -- ★20
+   --     first demo trade, counted at the moment the position is opened  -- ★20
+   SELECT  -- ★20
+       query1.program_id, query1.task_bundle_id, query1.task_id, query1.tz_minutes, query1.point_expiration_window,  -- ★20
+       c.client_id,  -- ★20
+       c.id_number,                                 -- ID number: duplicate check of kyc / ftd / first_trade_real  -- ★20
+       c.email,                                     -- email + mobile phone: duplicate check of signup / first_trade_demo  -- ★20
+       c.mobile_phone,  -- ★20
+       c.mobile_phone_prefix,  -- ★20
+       c.create_date,                               -- CRM registration time, used to know who registered first (duplicate check)  -- ★20
+       'first_trade_demo'                        AS event_type,  -- ★20
+       CAST('1970-01-01 00:00:00' AS DATETIME(3))  -- ★20
+         + INTERVAL e.event_time * 1000 MICROSECOND  -- ★20
+                                                    AS event_time,     -- epoch ms → datetime(3) UTC  -- ★20
+       query1.first_trade_demo_enabled        AS event_enabled,  -- ★20
+       query1.first_trade_demo_point          AS point_config  -- ★20
+   FROM bo_customer_event AS e  -- ★20
+     INNER JOIN crm_customer_base AS c  -- ★20
+             ON c.client_id = e.client_id  -- ★20
+            AND c.deleted = 0                       -- deleted = 1: account deleted → never credited  -- ★20
+            AND c.id = (SELECT MAX(c2.id) FROM crm_customer_base AS c2          -- only the latest live CRM row of the client  -- ★20
+                        WHERE c2.client_id = c.client_id AND c2.deleted = 0)   -- (same row as CrmCustomerBaseMapper.getByClientId / the app API)  -- ★20
+                                                    -- 2 live rows would give 2 rows per event → duplicate log / double coin  -- ★20
+     INNER JOIN query1 ON c.group_code = query1.client_group   -- client belongs to the program of this task  -- ★20
+   WHERE  -- ★20
+       e.event_type = 2                              -- FIRST_DEMO_DEAL  -- ★20
+       AND e.event_time >= TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', GREATEST(query1.event_from, {{scan_from}})) DIV 1000  -- ★20
+       AND e.event_time <  TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', query1.period_to) DIV 1000  -- ★20
+       AND e.event_time >= TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', {{scan_from}}) DIV 1000   -- same bound as a constant: lets MySQL read the index (event_type, event_time) first  -- ★20
+
+   UNION ALL  -- ★21
+
+   -- ========================================================================  -- ★21
+   -- (e) first_trade_real: bo_customer_event.event_type = 40 (FIRST_DEAL)  -- ★21
+   -- ========================================================================  -- ★21
+   --     first real trade, counted at the moment the position is opened  -- ★21
+   SELECT  -- ★21
+       query1.program_id, query1.task_bundle_id, query1.task_id, query1.tz_minutes, query1.point_expiration_window,  -- ★21
+       c.client_id,  -- ★21
+       c.id_number,                                 -- ID number: duplicate check of kyc / ftd / first_trade_real  -- ★21
+       c.email,                                     -- email + mobile phone: duplicate check of signup / first_trade_demo  -- ★21
+       c.mobile_phone,  -- ★21
+       c.mobile_phone_prefix,  -- ★21
+       c.create_date,                               -- CRM registration time, used to know who registered first (duplicate check)  -- ★21
+       'first_trade_real'                        AS event_type,  -- ★21
+       CAST('1970-01-01 00:00:00' AS DATETIME(3))  -- ★21
+         + INTERVAL e.event_time * 1000 MICROSECOND  -- ★21
+                                                    AS event_time,     -- epoch ms → datetime(3) UTC  -- ★21
+       query1.first_trade_real_enabled        AS event_enabled,  -- ★21
+       query1.first_trade_real_point          AS point_config  -- ★21
+   FROM bo_customer_event AS e  -- ★21
+     INNER JOIN crm_customer_base AS c  -- ★21
+             ON c.client_id = e.client_id  -- ★21
+            AND c.deleted = 0                       -- deleted = 1: account deleted → never credited  -- ★21
+            AND c.id = (SELECT MAX(c2.id) FROM crm_customer_base AS c2          -- only the latest live CRM row of the client  -- ★21
+                        WHERE c2.client_id = c.client_id AND c2.deleted = 0)   -- (same row as CrmCustomerBaseMapper.getByClientId / the app API)  -- ★21
+                                                    -- 2 live rows would give 2 rows per event → duplicate log / double coin  -- ★21
+     INNER JOIN query1 ON c.group_code = query1.client_group   -- client belongs to the program of this task  -- ★21
+   WHERE  -- ★21
+       e.event_type = 40                             -- FIRST_DEAL  -- ★21
+       AND e.event_time >= TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', GREATEST(query1.event_from, {{scan_from}})) DIV 1000  -- ★21
+       AND e.event_time <  TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', query1.period_to) DIV 1000  -- ★21
+       AND e.event_time >= TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', {{scan_from}}) DIV 1000   -- same bound as a constant: lets MySQL read the index (event_type, event_time) first  -- ★21
 ),
 
 
@@ -265,34 +339,34 @@ query2_check AS (
        --   Each check returns the id of the matching block row, NULL = not a duplicate.
        --   An empty key (no phone / no email / no ID number) is never a duplicate.
 
-       -- dup_phone_block_id (signup only): unique_type = 0, unique_key = prefix + number, digits only
+       -- dup_phone_block_id (signup / first_trade_demo only): unique_type = 0, unique_key = prefix + number, digits only
        --   example: prefix '+62', number '812-3456-7890' → '6281234567890'
        (   SELECT b.id
            FROM newcomer_identity_block AS b
-           WHERE query2_event.event_type = 'signup'
+           WHERE query2_event.event_type IN ('signup', 'first_trade_demo')  -- ★22
              AND REGEXP_REPLACE(CONCAT(IFNULL(query2_event.mobile_phone_prefix, ''), IFNULL(query2_event.mobile_phone, '')), '[^0-9]', '') <> ''
              AND b.unique_type = 0
              AND b.unique_key = REGEXP_REPLACE(CONCAT(IFNULL(query2_event.mobile_phone_prefix, ''), IFNULL(query2_event.mobile_phone, '')), '[^0-9]', '')
              AND b.enabled = 1
        )                                            AS dup_phone_block_id,
 
-       -- dup_email_block_id (signup only): unique_type = 1, unique_key = email trimmed, lower case
+       -- dup_email_block_id (signup / first_trade_demo only): unique_type = 1, unique_key = email trimmed, lower case
        --   second_email is NOT used
        (   SELECT b.id
            FROM newcomer_identity_block AS b
-           WHERE query2_event.event_type = 'signup'
+           WHERE query2_event.event_type IN ('signup', 'first_trade_demo')  -- ★23
              AND TRIM(IFNULL(query2_event.email, '')) <> ''
              AND b.unique_type = 1
              AND b.unique_key = LOWER(TRIM(query2_event.email))
              AND b.enabled = 1
        )                                            AS dup_email_block_id,
 
-       -- dup_id_block_id (kyc / ftd only): unique_type = 2, unique_key = id_number trimmed, upper case
+       -- dup_id_block_id (kyc / ftd / first_trade_real only): unique_type = 2, unique_key = id_number trimmed, upper case
        --   id_type is NOT part of the key and an empty id_type does NOT skip the check
        --   (id_type is often empty in real data: 66 / 521 KYC clients on UAT, 2026-12-03)
        (   SELECT b.id
            FROM newcomer_identity_block AS b
-           WHERE query2_event.event_type IN ('kyc', 'ftd')
+           WHERE query2_event.event_type IN ('kyc', 'ftd', 'first_trade_real')  -- ★24
              AND TRIM(IFNULL(query2_event.id_number, '')) <> ''
              AND b.unique_type = 2
              AND b.unique_key = UPPER(TRIM(query2_event.id_number))
@@ -325,19 +399,19 @@ query2_check AS (
 query2_dup AS (
    SELECT
        query2_check.*,
-       -- dup_reason: signup checks the phone first, then the email; kyc / ftd check the ID number
+       -- dup_reason: signup / first_trade_demo check the phone first, then the email; kyc / ftd / first_trade_real check the ID number
        --   NULL = not a duplicate
        CASE
-           WHEN query2_check.event_type = 'signup' AND query2_check.dup_phone_block_id IS NOT NULL THEN 'DUPLICATE_MOBILE_PHONE'
-           WHEN query2_check.event_type = 'signup' AND query2_check.dup_email_block_id IS NOT NULL THEN 'DUPLICATE_EMAIL'
-           WHEN query2_check.event_type <> 'signup' AND query2_check.dup_id_block_id IS NOT NULL   THEN 'DUPLICATE_ID'
+           WHEN query2_check.event_type IN ('signup', 'first_trade_demo')     AND query2_check.dup_phone_block_id IS NOT NULL THEN 'DUPLICATE_MOBILE_PHONE'  -- ★25
+           WHEN query2_check.event_type IN ('signup', 'first_trade_demo')     AND query2_check.dup_email_block_id IS NOT NULL THEN 'DUPLICATE_EMAIL'  -- ★25
+           WHEN query2_check.event_type IN ('kyc', 'ftd', 'first_trade_real') AND query2_check.dup_id_block_id IS NOT NULL    THEN 'DUPLICATE_ID'  -- ★25
            ELSE NULL
        END                                          AS dup_reason,
        -- duplicate_client_id: the closed account that owned the phone / email / ID number
        --   = newcomer_identity_block.client_id of the matching row (trace only; can be NULL even when dup_reason is set)
        (   SELECT b.client_id
            FROM newcomer_identity_block AS b
-           WHERE b.id = CASE WHEN query2_check.event_type = 'signup'
+           WHERE b.id = CASE WHEN query2_check.event_type IN ('signup', 'first_trade_demo')  -- ★26
                              THEN COALESCE(query2_check.dup_phone_block_id, query2_check.dup_email_block_id)
                              ELSE query2_check.dup_id_block_id END
        )                                            AS duplicate_client_id
@@ -355,7 +429,7 @@ SELECT
    CASE
        WHEN query2_dup.event_enabled = 0                   THEN 0   -- per-event switch off → not credited
        WHEN query2_dup.is_blacklisted = 1                  THEN 0   -- blacklisted → not credited
-       WHEN query2_dup.dup_reason IS NOT NULL              THEN 0   -- duplicate (phone / email for signup, ID number for kyc / ftd) → not credited
+       WHEN query2_dup.dup_reason IS NOT NULL              THEN 0   -- duplicate (phone / email for signup / first_trade_demo, ID number for kyc / ftd / first_trade_real) → not credited
        ELSE 1                                                       -- passed all checks → credited
    END AS status,
    CASE
@@ -432,7 +506,7 @@ Why: every processed event (credited or not) has a log row, so it is never proce
 3- task_bundle_id = query2.task_bundle_id
 4- task_id = query2.task_id
 5- client_id = query2.client_id
-6- event_type = query2.event_type -- 'signup' / 'kyc' / 'ftd'
+6- event_type = query2.event_type -- 'signup' / 'first_trade_demo' / 'kyc' / 'ftd' / 'first_trade_real'
 7- event_time = query2.event_time -- UTC, datetime(3)
 8- status = query2.status -- 1 = credited, 0 = not credited (reason in reason_code)
 9- reason_code = query2.reason_code -- NULL when status = 1
